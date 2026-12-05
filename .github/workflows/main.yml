@@ -1,0 +1,646 @@
+name: Build Solar Ngoc Giau APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Capacitor & Android
+        run: |
+          mkdir -p www
+          if [ -f index.html ]; then cp -f index.html www/index.html; fi
+          if [ ! -f www/index.html ]; then
+            echo "ERROR: Khong tim thay index.html trong repo!"
+            exit 1
+          fi
+          cat << 'EOF' > package.json
+          {
+            "name": "solar-ngoc-giau-pro",
+            "version": "4.0.5",
+            "private": true,
+            "dependencies": {
+              "@capacitor/android": "^7.0.0",
+              "@capacitor/cli": "^7.0.0",
+              "@capacitor/core": "^7.0.0"
+            }
+          }
+          EOF
+          cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "com.solarngocgiau.pro",
+            "appName": "Solar Ngoc Giau PRO",
+            "webDir": "www",
+            "android": {
+              "allowMixedContent": true
+            },
+            "plugins": {
+              "CapacitorHttp": {
+                "enabled": true
+              }
+            }
+          }
+          EOF
+          npm install
+          rm -rf android
+          npx cap add android
+          npx cap sync android
+
+      - name: Enable Internet, Network & Notification Permissions
+        run: |
+          python3 - << 'PY'
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          with open(manifest_path, "r", encoding="utf-8") as f:
+              xml = f.read()
+
+          perms = [
+              "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE",
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.CAMERA",
+              "android.permission.ACCESS_WIFI_STATE",
+              "android.permission.CHANGE_WIFI_STATE",
+              "android.permission.ACCESS_FINE_LOCATION",
+              "android.permission.ACCESS_COARSE_LOCATION",
+              "android.permission.READ_PHONE_STATE",
+              "android.permission.BLUETOOTH",
+              "android.permission.BLUETOOTH_ADMIN",
+              "android.permission.BLUETOOTH_SCAN",
+              "android.permission.BLUETOOTH_CONNECT",
+          ]
+          for p in perms:
+              if p not in xml:
+                  xml = xml.replace("<application", f'<uses-permission android:name="{p}" />\n    <application', 1)
+
+          if "usesCleartextTraffic" not in xml:
+              xml = xml.replace("<application", '<application android:usesCleartextTraffic="true"', 1)
+
+          queries_block = '    <queries>\n        <package android:name="com.eybond.smartclient.ess" />\n        <package android:name="com.eybond.smartclient" />\n    </queries>\n    <application'
+          if "com.eybond.smartclient.ess" not in xml:
+              xml = xml.replace("<application", queries_block, 1)
+
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              f.write(xml)
+          print("Updated AndroidManifest.xml with permissions & SmartESS <queries>!")
+
+          import os
+          main_act_path = "android/app/src/main/java/com/solarngocgiau/pro/MainActivity.java"
+          os.makedirs(os.path.dirname(main_act_path), exist_ok=True)
+          java_lines = [
+              "package com.solarngocgiau.pro;",
+              "",
+              "import android.Manifest;",
+              "import android.content.Context;",
+              "import android.content.Intent;",
+              "import android.content.pm.PackageManager;",
+              "import android.bluetooth.BluetoothAdapter;",
+              "import android.bluetooth.BluetoothDevice;",
+              "import android.bluetooth.BluetoothManager;",
+              "import android.bluetooth.BluetoothSocket;",
+              "import java.io.OutputStream;",
+              "import java.nio.charset.StandardCharsets;",
+              "import java.util.Set;",
+              "import java.util.UUID;",
+              "import android.net.ConnectivityManager;",
+              "import android.net.Network;",
+              "import android.net.NetworkCapabilities;",
+              "import android.net.wifi.ScanResult;",
+              "import android.net.wifi.WifiConfiguration;",
+              "import android.net.wifi.WifiInfo;",
+              "import android.net.wifi.WifiManager;",
+              "import android.net.wifi.WifiNetworkSuggestion;",
+              "import android.os.Build;",
+              "import android.os.Bundle;",
+              "import android.provider.Settings;",
+              "import android.telephony.PhoneStateListener;",
+              "import android.telephony.ServiceState;",
+              "import android.telephony.TelephonyCallback;",
+              "import android.telephony.TelephonyDisplayInfo;",
+              "import android.telephony.SubscriptionManager;",
+              "import android.telephony.TelephonyManager;",
+              "import android.webkit.JavascriptInterface;",
+              "import android.webkit.WebView;",
+              "import androidx.core.app.ActivityCompat;",
+              "import androidx.core.content.ContextCompat;",
+              "import com.getcapacitor.BridgeActivity;",
+              "import org.json.JSONArray;",
+              "import org.json.JSONObject;",
+              "import java.util.ArrayList;",
+              "import java.util.Collections;",
+              "import java.util.HashMap;",
+              "import java.util.List;",
+              "import java.util.Map;",
+              "",
+              "public class MainActivity extends BridgeActivity {",
+              "    private static final int REQ_WIFI_LOC = 5101;",
+              "    private static final int REQ_PHONE_STATE = 5102;",
+              "    private static final int REQ_BT = 5103;",
+              "    private volatile int cachedOverrideNetType = 0;",
+              "    private volatile int cachedDataNetType = 0;",
+              "    private boolean displayListenerRegistered = false;",
+              "",
+              "    @Override",
+              "    protected void onCreate(Bundle savedInstanceState) {",
+              "        super.onCreate(savedInstanceState);",
+              "        WebView wv = getBridge().getWebView();",
+              "        if (wv != null) {",
+              "            wv.addJavascriptInterface(new SolarNativeBridge(), \"SolarNativeBridge\");",
+              "        }",
+              "        registerCellularDisplayListener();",
+              "    }",
+              "",
+              "    @Override",
+              "    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {",
+              "        super.onRequestPermissionsResult(requestCode, permissions, grantResults);",
+              "        if (requestCode == REQ_PHONE_STATE) {",
+              "            registerCellularDisplayListener();",
+              "            notifyJsNetChanged();",
+              "        }",
+              "    }",
+              "",
+              "    private void notifyJsNetChanged() {",
+              "        runOnUiThread(() -> {",
+              "            try {",
+              "                WebView wv = getBridge() != null ? getBridge().getWebView() : null;",
+              "                if (wv != null) wv.evaluateJavascript(\"window.onSolarNetChanged && window.onSolarNetChanged();\", null);",
+              "            } catch (Exception ignored) {}",
+              "        });",
+              "    }",
+              "",
+              "    @SuppressWarnings(\"deprecation\")",
+              "    private TelephonyManager getDataTelephonyManager() {",
+              "        TelephonyManager base = (TelephonyManager) getApplicationContext().getSystemService(Context.TELEPHONY_SERVICE);",
+              "        if (base == null) return null;",
+              "        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {",
+              "            try {",
+              "                int subId = SubscriptionManager.getDefaultDataSubscriptionId();",
+              "                if (subId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {",
+              "                    return base.createForSubscriptionId(subId);",
+              "                }",
+              "            } catch (Exception ignored) {}",
+              "        }",
+              "        return base;",
+              "    }",
+              "",
+              "    private String getDeviceLabel() {",
+              "        String man = Build.MANUFACTURER != null ? Build.MANUFACTURER.trim() : \"\";",
+              "        String mod = Build.MODEL != null ? Build.MODEL.trim() : \"\";",
+              "        String name = mod.toLowerCase().startsWith(man.toLowerCase()) ? mod : (man + \" \" + mod).trim();",
+              "        return name + \" • Android \" + Build.VERSION.RELEASE;",
+              "    }",
+              "",
+              "    private void registerCellularDisplayListener() {",
+              "        if (displayListenerRegistered) return;",
+              "        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {",
+              "            return;",
+              "        }",
+              "        try {",
+              "            TelephonyManager tm = getDataTelephonyManager();",
+              "            if (tm == null) return;",
+              "            if (Build.VERSION.SDK_INT >= 31) {",
+              "                class DisplayCb extends TelephonyCallback implements TelephonyCallback.DisplayInfoListener {",
+              "                    @Override",
+              "                    public void onDisplayInfoChanged(TelephonyDisplayInfo info) {",
+              "                        if (info != null) {",
+              "                            cachedDataNetType = info.getNetworkType();",
+              "                            cachedOverrideNetType = info.getOverrideNetworkType();",
+              "                            notifyJsNetChanged();",
+              "                        }",
+              "                    }",
+              "                }",
+              "                tm.registerTelephonyCallback(getMainExecutor(), new DisplayCb());",
+              "                displayListenerRegistered = true;",
+              "            } else if (Build.VERSION.SDK_INT >= 30) {",
+              "                PhoneStateListener listener = new PhoneStateListener() {",
+              "                    @Override",
+              "                    public void onDisplayInfoChanged(TelephonyDisplayInfo info) {",
+              "                        if (info != null) {",
+              "                            cachedDataNetType = info.getNetworkType();",
+              "                            cachedOverrideNetType = info.getOverrideNetworkType();",
+              "                            notifyJsNetChanged();",
+              "                        }",
+              "                    }",
+              "                };",
+              "                tm.listen(listener, PhoneStateListener.LISTEN_DISPLAY_INFO_CHANGED);",
+              "                displayListenerRegistered = true;",
+              "            }",
+              "        } catch (Exception ignored) {}",
+              "    }",
+              "",
+              "    class SolarNativeBridge {",
+              "        @JavascriptInterface",
+              "        public boolean openApp(String packageList) {",
+              "            if (packageList == null) return false;",
+              "            PackageManager pm = getPackageManager();",
+              "            for (String raw : packageList.split(\",\")) {",
+              "                String pkg = raw.trim();",
+              "                if (pkg.isEmpty()) continue;",
+              "                Intent launch = pm.getLaunchIntentForPackage(pkg);",
+              "                if (launch != null) {",
+              "                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);",
+              "                    startActivity(launch);",
+              "                    return true;",
+              "                }",
+              "            }",
+              "            return false;",
+              "        }",
+              "",
+              "        private String freqToBand(int freq) {",
+              "            if (freq >= 5925) return \"6 GHz\";",
+              "            if (freq >= 4900) return \"5 GHz\";",
+              "            if (freq >= 2400) return \"2.4 GHz\";",
+              "            return \"\";",
+              "        }",
+              "",
+              "        private String mapCellularGen(int netType, int overrideType, TelephonyManager tm) {",
+              "            // Android 11+ TelephonyDisplayInfo: 3=NR_NSA, 4=NR_NSA_MMWAVE, 5=NR_ADVANCED -> 5G",
+              "            if (overrideType == 3 || overrideType == 4 || overrideType == 5 || netType == 20) {",
+              "                return \"5G\";",
+              "            }",
+              "            // Backup: kiem tra ServiceState nrState (5G NSA tren Samsung / MobiFone / Viettel)",
+              "            if (tm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {",
+              "                try {",
+              "                    ServiceState ss = tm.getServiceState();",
+              "                    if (ss != null) {",
+              "                        String s = ss.toString();",
+              "                        if (s.contains(\"nrState=CONNECTED\") || s.contains(\"nrState=NOT_RESTRICTED\") || s.contains(\"mNrFrequencyRange=\") && !s.contains(\"mNrFrequencyRange=0\")) {",
+              "                            return \"5G\";",
+              "                        }",
+              "                    }",
+              "                } catch (Exception ignored) {}",
+              "            }",
+              "            if (overrideType == 1 || overrideType == 2) return \"4G+\";",
+              "            switch (netType) {",
+              "                case TelephonyManager.NETWORK_TYPE_LTE:",
+              "                case 18:",
+              "                case 19:",
+              "                    return \"4G\";",
+              "                case TelephonyManager.NETWORK_TYPE_UMTS:",
+              "                case TelephonyManager.NETWORK_TYPE_EVDO_0:",
+              "                case TelephonyManager.NETWORK_TYPE_EVDO_A:",
+              "                case TelephonyManager.NETWORK_TYPE_HSDPA:",
+              "                case TelephonyManager.NETWORK_TYPE_HSUPA:",
+              "                case TelephonyManager.NETWORK_TYPE_HSPA:",
+              "                case TelephonyManager.NETWORK_TYPE_EVDO_B:",
+              "                case TelephonyManager.NETWORK_TYPE_EHRPD:",
+              "                case TelephonyManager.NETWORK_TYPE_HSPAP:",
+              "                case 17:",
+              "                    return \"3G\";",
+              "                case TelephonyManager.NETWORK_TYPE_GPRS:",
+              "                case TelephonyManager.NETWORK_TYPE_EDGE:",
+              "                case TelephonyManager.NETWORK_TYPE_CDMA:",
+              "                case TelephonyManager.NETWORK_TYPE_1xRTT:",
+              "                case TelephonyManager.NETWORK_TYPE_IDEN:",
+              "                    return \"2G\";",
+              "                default:",
+              "                    return \"\";",
+              "            }",
+              "        }",
+              "",
+              "        @JavascriptInterface",
+              "        public String getCurrentWifiInfo() {",
+              "            try {",
+              "                JSONObject o = new JSONObject();",
+              "                o.put(\"device\", getDeviceLabel());",
+              "                ConnectivityManager cm = (ConnectivityManager) getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);",
+              "                boolean onWifi = false;",
+              "                boolean onCellular = false;",
+              "                if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {",
+              "                    Network active = cm.getActiveNetwork();",
+              "                    NetworkCapabilities caps = active != null ? cm.getNetworkCapabilities(active) : null;",
+              "                    if (caps != null) {",
+              "                        onWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);",
+              "                        onCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);",
+              "                    }",
+              "                }",
+              "                if (onCellular && !onWifi) {",
+              "                    if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {",
+              "                        ActivityCompat.requestPermissions(MainActivity.this, new String[]{Manifest.permission.READ_PHONE_STATE}, REQ_PHONE_STATE);",
+              "                    } else {",
+              "                        registerCellularDisplayListener();",
+              "                    }",
+              "                    TelephonyManager tm = getDataTelephonyManager();",
+              "                    String carrier = \"\";",
+              "                    String gen = \"\";",
+              "                    if (tm != null) {",
+              "                        try { carrier = tm.getNetworkOperatorName() != null ? tm.getNetworkOperatorName().trim() : \"\"; } catch (Exception ignored) {}",
+              "                        int nType = cachedDataNetType;",
+              "                        try {",
+              "                            int liveType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N ? tm.getDataNetworkType() : tm.getNetworkType();",
+              "                            if (liveType != 0) nType = liveType;",
+              "                        } catch (SecurityException ignored) {}",
+              "                        gen = mapCellularGen(nType, cachedOverrideNetType, tm);",
+              "                    }",
+              "                    o.put(\"connected\", true);",
+              "                    o.put(\"mode\", \"cellular\");",
+              "                    o.put(\"ssid\", carrier.isEmpty() ? \"Dữ liệu di động\" : (\"Dữ liệu di động (\" + carrier + \")\"));",
+              "                    o.put(\"carrier\", carrier);",
+              "                    o.put(\"band\", gen);",
+              "                    o.put(\"mobileType\", gen);",
+              "                    return o.toString();",
+              "                }",
+              "                WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);",
+              "                if (wm == null) return \"{}\";",
+              "                WifiInfo info = wm.getConnectionInfo();",
+              "                if (info != null && info.getNetworkId() != -1) {",
+              "                    String rawSsid = info.getSSID() != null ? info.getSSID().replace(\"\\\"\", \"\") : \"\";",
+              "                    if (\"<unknown ssid>\".equalsIgnoreCase(rawSsid)) rawSsid = \"\";",
+              "                    int freq = Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP ? info.getFrequency() : 0;",
+              "                    o.put(\"connected\", true);",
+              "                    o.put(\"mode\", \"wifi\");",
+              "                    o.put(\"ssid\", rawSsid);",
+              "                    o.put(\"freq\", freq);",
+              "                    o.put(\"band\", freqToBand(freq));",
+              "                    o.put(\"linkSpeed\", info.getLinkSpeed());",
+              "                    o.put(\"rssi\", info.getRssi());",
+              "                } else {",
+              "                    o.put(\"connected\", false);",
+              "                    o.put(\"mode\", \"none\");",
+              "                }",
+              "                return o.toString();",
+              "            } catch (Exception e) {",
+              "                return \"{}\";",
+              "            }",
+              "        }",
+              "",
+              "        @JavascriptInterface",
+              "        public String scanWifi() {",
+              "            if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {",
+              "                ActivityCompat.requestPermissions(MainActivity.this, new String[]{Manifest.permission.ACCESS_FINE_LOCATION}, REQ_WIFI_LOC);",
+              "                return \"{\\\"needPermission\\\":true}\";",
+              "            }",
+              "            try {",
+              "                WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);",
+              "                if (wm == null) return \"[]\";",
+              "                try { wm.startScan(); } catch (Exception ignored) {}",
+              "                String curSsid = \"\";",
+              "                WifiInfo info = wm.getConnectionInfo();",
+              "                if (info != null && info.getSSID() != null) {",
+              "                    curSsid = info.getSSID().replace(\"\\\"\", \"\");",
+              "                }",
+              "                List<ScanResult> results = wm.getScanResults();",
+              "                Map<String, ScanResult> best = new HashMap<>();",
+              "                if (results != null) {",
+              "                    for (ScanResult sr : results) {",
+              "                        if (sr == null || sr.SSID == null || sr.SSID.trim().isEmpty()) continue;",
+              "                        ScanResult prev = best.get(sr.SSID);",
+              "                        if (prev == null || sr.level > prev.level) best.put(sr.SSID, sr);",
+              "                    }",
+              "                }",
+              "                List<ScanResult> sorted = new ArrayList<>(best.values());",
+              "                Collections.sort(sorted, (a, b) -> Integer.compare(b.level, a.level));",
+              "                JSONArray arr = new JSONArray();",
+              "                for (ScanResult sr : sorted) {",
+              "                    JSONObject o = new JSONObject();",
+              "                    o.put(\"ssid\", sr.SSID);",
+              "                    o.put(\"level\", sr.level);",
+              "                    o.put(\"freq\", sr.frequency);",
+              "                    o.put(\"band\", freqToBand(sr.frequency));",
+              "                    String cap = sr.capabilities != null ? sr.capabilities.toUpperCase() : \"\";",
+              "                    o.put(\"secured\", cap.contains(\"WPA\") || cap.contains(\"WEP\") || cap.contains(\"PSK\") || cap.contains(\"EAP\"));",
+              "                    o.put(\"connected\", sr.SSID.equals(curSsid));",
+              "                    arr.put(o);",
+              "                }",
+              "                return arr.toString();",
+              "            } catch (Exception e) {",
+              "                return \"[]\";",
+              "            }",
+              "        }",
+              "",
+              "        @JavascriptInterface",
+              "        public String connectWifi(String ssid, String password) {",
+              "            if (ssid == null || ssid.trim().isEmpty()) return \"Chưa nhập tên Wi-Fi\";",
+              "            try {",
+              "                WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);",
+              "                if (wm == null) return \"Không truy cập được Wi-Fi\";",
+              "                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {",
+              "                    WifiNetworkSuggestion.Builder b = new WifiNetworkSuggestion.Builder().setSsid(ssid.trim());",
+              "                    if (password != null && !password.isEmpty()) b.setWpa2Passphrase(password);",
+              "                    List<WifiNetworkSuggestion> list = new ArrayList<>();",
+              "                    list.add(b.build());",
+              "                    wm.addNetworkSuggestions(list);",
+              "                    openWifiSettings();",
+              "                    return \"📶 Đã lưu Wi-Fi \" + ssid + \" — bấm chọn mạng trên bảng Wi-Fi để chạy Online ngay!\";",
+              "                } else {",
+              "                    if (!wm.isWifiEnabled()) wm.setWifiEnabled(true);",
+              "                    WifiConfiguration cfg = new WifiConfiguration();",
+              "                    cfg.SSID = \"\\\"\" + ssid.trim() + \"\\\"\";",
+              "                    if (password != null && !password.isEmpty()) {",
+              "                        cfg.preSharedKey = \"\\\"\" + password + \"\\\"\";",
+              "                    } else {",
+              "                        cfg.allowedKeyManagement.set(WifiConfiguration.KeyMgmt.NONE);",
+              "                    }",
+              "                    int netId = wm.addNetwork(cfg);",
+              "                    if (netId != -1) {",
+              "                        wm.disconnect();",
+              "                        wm.enableNetwork(netId, true);",
+              "                        wm.reconnect();",
+              "                        return \"📶 Đang kết nối trực tiếp Wi-Fi \" + ssid + \" để chạy Online!\";",
+              "                    }",
+              "                    openWifiSettings();",
+              "                    return \"⚙️ Đang mở cài đặt Wi-Fi...\";",
+              "                }",
+              "            } catch (Exception e) {",
+              "                openWifiSettings();",
+              "                return \"⚙️ Đang mở bảng chọn Wi-Fi...\";",
+              "            }",
+              "        }",
+              "",
+              "        @JavascriptInterface",
+              "        public void openMobileNetworkSettings() {",
+              "            runOnUiThread(() -> {",
+              "                try {",
+              "                    Intent i = new Intent(Settings.ACTION_DATA_ROAMING_SETTINGS);",
+              "                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);",
+              "                    startActivity(i);",
+              "                } catch (Exception e) {",
+              "                    try {",
+              "                        Intent fallback = new Intent(Settings.ACTION_NETWORK_OPERATOR_SETTINGS);",
+              "                        fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);",
+              "                        startActivity(fallback);",
+              "                    } catch (Exception ignored) {}",
+              "                }",
+              "            });",
+              "        }",
+              "",
+              "        @JavascriptInterface",
+              "        public void openWifiSettings() {",
+              "            runOnUiThread(() -> {",
+              "                try {",
+              "                    Intent i = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q",
+              "                            ? new Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)",
+              "                            : new Intent(Settings.ACTION_WIFI_SETTINGS);",
+              "                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);",
+              "                    startActivity(i);",
+              "                } catch (Exception e) {",
+              "                    try {",
+              "                        Intent fallback = new Intent(Settings.ACTION_WIFI_SETTINGS);",
+              "                        fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);",
+              "                        startActivity(fallback);",
+              "                    } catch (Exception ignored) {}",
+              "                }",
+              "            });",
+              "        }",
+              "",
+              "        @JavascriptInterface",
+              "        public String scanBluetooth() {",
+              "            if (Build.VERSION.SDK_INT >= 31) {",
+              "                if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED ||",
+              "                    ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {",
+              "                    ActivityCompat.requestPermissions(MainActivity.this, new String[]{Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN}, REQ_BT);",
+              "                    return \"{\\\"needPermission\\\":true}\";",
+              "                }",
+              "            }",
+              "            try {",
+              "                BluetoothManager bm = (BluetoothManager) getApplicationContext().getSystemService(Context.BLUETOOTH_SERVICE);",
+              "                BluetoothAdapter adapter = bm != null ? bm.getAdapter() : BluetoothAdapter.getDefaultAdapter();",
+              "                if (adapter == null) return \"[]\";",
+              "                if (!adapter.isEnabled()) return \"{\\\"btOff\\\":true}\";",
+              "                Set<BluetoothDevice> bonded = adapter.getBondedDevices();",
+              "                JSONArray arr = new JSONArray();",
+              "                if (bonded != null) {",
+              "                    for (BluetoothDevice d : bonded) {",
+              "                        if (d == null) continue;",
+              "                        JSONObject o = new JSONObject();",
+              "                        String name = d.getName();",
+              "                        o.put(\"name\", (name != null && !name.trim().isEmpty()) ? name : d.getAddress());",
+              "                        o.put(\"address\", d.getAddress());",
+              "                        o.put(\"bonded\", true);",
+              "                        arr.put(o);",
+              "                    }",
+              "                }",
+              "                return arr.toString();",
+              "            } catch (Exception e) {",
+              "                return \"[]\";",
+              "            }",
+              "        }",
+              "",
+              "        @JavascriptInterface",
+              "        public void openBluetoothSettings() {",
+              "            runOnUiThread(() -> {",
+              "                try {",
+              "                    Intent i = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);",
+              "                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);",
+              "                    startActivity(i);",
+              "                } catch (Exception ignored) {}",
+              "            });",
+              "        }",
+              "",
+              "        @JavascriptInterface",
+              "        public String printBtTextNative(String macAddress, String text) {",
+              "            if (macAddress == null || macAddress.trim().isEmpty()) return \"Chưa chọn máy in Bluetooth!\";",
+              "            new Thread(() -> {",
+              "                BluetoothSocket sock = null;",
+              "                try {",
+              "                    BluetoothManager bm = (BluetoothManager) getApplicationContext().getSystemService(Context.BLUETOOTH_SERVICE);",
+              "                    BluetoothAdapter adapter = bm != null ? bm.getAdapter() : BluetoothAdapter.getDefaultAdapter();",
+              "                    if (adapter == null || !adapter.isEnabled()) return;",
+              "                    BluetoothDevice dev = adapter.getRemoteDevice(macAddress.trim());",
+              "                    UUID spp = UUID.fromString(\"00001101-0000-1000-8000-00805F9B34FB\");",
+              "                    sock = dev.createRfcommSocketToServiceRecord(spp);",
+              "                    try { adapter.cancelDiscovery(); } catch (Exception ignored) {}",
+              "                    sock.connect();",
+              "                    OutputStream os = sock.getOutputStream();",
+              "                    os.write(new byte[]{0x1B, 0x40});",
+              "                    os.write((text != null ? text : \"Solar Ngoc Giau PRO\\n\").getBytes(StandardCharsets.UTF_8));",
+              "                    os.write(new byte[]{0x0A, 0x0A, 0x0A});",
+              "                    os.flush();",
+              "                    Thread.sleep(350);",
+              "                } catch (Exception ignored) {",
+              "                } finally {",
+              "                    if (sock != null) { try { sock.close(); } catch (Exception ignored) {} }",
+              "                }",
+              "            }).start();",
+              "            return \"🖨️ Đã gửi lệnh in qua Bluetooth!\";",
+              "        }",
+              "    }",
+              "}",
+          ]
+          with open(main_act_path, "w", encoding="utf-8") as f:
+              f.write("\n".join(java_lines) + "\n")
+          print("Injected SolarNativeBridge (SmartESS + Wi-Fi + 5G NSA/SA DisplayInfo) into MainActivity.java!")
+          PY
+
+      - name: Generate App Icon from Logo
+        run: |
+          python3 -c "import PIL" 2>/dev/null || pip install --break-system-packages pillow
+          python3 - << 'PY'
+          import base64, io, os, re
+          from PIL import Image, ImageDraw
+
+          with open("www/index.html", "r", encoding="utf-8") as f:
+              html = f.read()
+
+          m = re.search(r'class="brand-logo"\s+src="data:image/png;base64,([^"]+)"', html)
+          if not m:
+              raise SystemExit("Khong tim thay logo base64 trong index.html")
+
+          img = Image.open(io.BytesIO(base64.b64decode(m.group(1)))).convert("RGBA")
+
+          densities = {
+              "mdpi": (48, 108),
+              "hdpi": (72, 162),
+              "xhdpi": (96, 216),
+              "xxhdpi": (144, 324),
+              "xxxhdpi": (192, 432),
+          }
+
+          res_dir = "android/app/src/main/res"
+          for name, (sz, fg_sz) in densities.items():
+              d = os.path.join(res_dir, f"mipmap-{name}")
+              os.makedirs(d, exist_ok=True)
+
+              sq = Image.new("RGBA", (sz, sz), (255, 255, 255, 255))
+              logo_sq = img.resize((sz, sz), Image.LANCZOS)
+              sq.paste(logo_sq, (0, 0), logo_sq)
+              sq.save(os.path.join(d, "ic_launcher.png"))
+
+              mask = Image.new("L", (sz, sz), 0)
+              ImageDraw.Draw(mask).ellipse((0, 0, sz, sz), fill=255)
+              rd = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
+              rd.paste(sq, (0, 0), mask)
+              rd.save(os.path.join(d, "ic_launcher_round.png"))
+
+              fg = Image.new("RGBA", (fg_sz, fg_sz), (0, 0, 0, 0))
+              inner = int(fg_sz * 0.68)
+              pad = (fg_sz - inner) // 2
+              logo_fg = img.resize((inner, inner), Image.LANCZOS)
+              fg.paste(logo_fg, (pad, pad), logo_fg)
+              fg.save(os.path.join(d, "ic_launcher_foreground.png"))
+
+          bg_xml = os.path.join(res_dir, "values", "ic_launcher_background.xml")
+          os.makedirs(os.path.dirname(bg_xml), exist_ok=True)
+          with open(bg_xml, "w", encoding="utf-8") as f:
+              f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n  <color name="ic_launcher_background">#FFFFFF</color>\n</resources>\n')
+          print("Generated Android app icons successfully!")
+          PY
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../Solar-Ngoc-Giau-PRO-v4.0.5.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Solar-Ngoc-Giau-PRO-v4.0.5-APK
+          path: Solar-Ngoc-Giau-PRO-v4.0.5.apk
